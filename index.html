@@ -471,18 +471,11 @@
       <select id="exportFacultySelect" style="margin-top:8px;display:none;"></select>
 
       <label style="margin-top:20px;">📄 Save File Location</label>
-      <div class="hint">"Mark Present" and "Save to Excel" update the same file every time on supported browsers (Chrome/Edge on Android). Tap below to choose or change which file it saves into.</div>
+      <div class="hint" id="saveLocationHint">On desktop browsers that support it (Chrome/Edge), "Choose Save File" lets you pick one file that gets updated every time you Save. On phones, that isn't available yet, so each Save automatically downloads a new file named after today's attendance purpose and date — no picking needed.</div>
       <div class="btn-row">
         <button class="small" id="chooseFileBtn" style="flex:1;">📄 Choose Save File</button>
         <button class="small danger-btn" id="forgetFileBtn" style="flex:1;">🗑️ Forget File</button>
       </div>
-
-      <label style="margin-top:20px;">🏫 Manage Faculty List</label>
-      <div class="row2">
-        <input type="text" id="newFacultyInput" placeholder="New faculty name (e.g. MBS)">
-        <button class="small" id="addFacultyBtn" style="flex:0 0 auto;">➕ Add</button>
-      </div>
-      <div id="facultyChips" class="hint"></div>
 
       <div class="hint" style="margin-top:16px;">
         💡 All data stays on this phone's browser (offline). For a full backup, use "Export All".
@@ -544,7 +537,6 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     document.getElementById('tab-'+btn.dataset.tab).style.display='block';
     if(btn.dataset.tab === 'view') renderFilterOptions();
     if(btn.dataset.tab === 'dashboard') renderDashboard();
-    if(btn.dataset.tab === 'data') renderFacultyChips();
   });
 });
 
@@ -562,6 +554,18 @@ function refreshMeta(){
 }
 refreshMeta();
 setInterval(refreshMeta, 30000);
+
+/* ---------------- Filename helper (name file after the attendance purpose) ---------------- */
+function slugify(s){
+  const cleaned = String(s || '').trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned || 'Attendance';
+}
+function getExcelFileName(purposeOverride){
+  const {dateStr} = nowParts();
+  const rawPurpose = purposeOverride !== undefined ? purposeOverride : document.getElementById('purpose').value.trim();
+  const slug = slugify(rawPurpose);
+  return `Attendance-${slug}-${dateStr}.xlsx`;
+}
 
 /* ---------------- Datalists ---------------- */
 function refreshDatalists() {
@@ -671,7 +675,7 @@ async function idbDelete(key){
 
 const FS_SUPPORTED = 'showSaveFilePicker' in window;
 
-async function getWritableHandle(forcePick){
+async function getWritableHandle(forcePick, suggestedName){
   if(!FS_SUPPORTED) return null;
   let handle = null;
   if(!forcePick){
@@ -679,7 +683,7 @@ async function getWritableHandle(forcePick){
   }
   if(!handle || forcePick){
     handle = await window.showSaveFilePicker({
-      suggestedName: 'attendance.xlsx',
+      suggestedName: suggestedName || getExcelFileName(),
       types: [{ description:'Excel Workbook', accept:{'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':['.xlsx']} }]
     });
     await idbSet('fileHandle', handle);
@@ -712,42 +716,46 @@ function updateSaveStatusLabel(){
     }).catch(()=>{ el.textContent=''; });
     hint.textContent = '';
   }else{
-    el.textContent = '';
-    hint.textContent = '⚠️ This browser downloads a new copy each time you Save (it can\'t overwrite the same file automatically). Use Import afterwards to bring separate downloads back together, or open this page in Chrome/Edge for one-file saving.';
+    el.textContent = '📥 Each save downloads an Excel file named after today\'s attendance purpose and date.';
+    hint.textContent = '⚠️ This browser (common on phones) can\'t update one file in place, so each Save downloads a file named from what you type in "What is this attendance for?" plus today\'s date — e.g. "Attendance-DBMS_Class-2026-07-20.xlsx". Repeats for the same purpose and day share that name; use Import to merge separate downloads back together.';
   }
 }
 updateSaveStatusLabel();
 
 /* Core save routine, reused by the Save button AND by Mark Present */
-async function saveToExcel(showOwnToast){
+async function saveToExcel(showOwnToast, purposeForName){
   if(Object.keys(data).length===0){
     if(showOwnToast) toast('There is no data to save yet', true);
     return;
   }
   const wb = buildWorkbook(data);
+  const filename = getExcelFileName(purposeForName);
   if(FS_SUPPORTED){
     try{
-      const handle = await getWritableHandle(false);
+      const handle = await getWritableHandle(false, filename);
       await writeToHandle(handle, wb);
       if(showOwnToast) toast('✓ Saved to Excel — organized by Faculty sheet');
       updateSaveStatusLabel();
     }catch(err){
       if(err && err.name === 'AbortError') return;
       toast('Could not save to the chosen file, downloading a copy instead', true);
-      fallbackDownload(wb, 'attendance.xlsx');
+      fallbackDownload(wb, filename);
     }
   }else{
-    fallbackDownload(wb, 'attendance.xlsx');
-    if(showOwnToast) toast('✓ attendance.xlsx downloaded');
+    fallbackDownload(wb, filename);
+    if(showOwnToast) toast('✓ ' + filename + ' downloaded');
   }
 }
 
 document.getElementById('saveExcelBtn') && document.getElementById('saveExcelBtn').addEventListener('click', ()=> saveToExcel(true));
 
 document.getElementById('chooseFileBtn').addEventListener('click', async ()=>{
-  if(!FS_SUPPORTED){ toast('This browser doesn\'t support choosing a save file — it will download a new copy each time instead', true); return; }
+  if(!FS_SUPPORTED){
+    toast('Your phone\'s browser picks the download location automatically — no need to choose a file', true);
+    return;
+  }
   try{
-    await getWritableHandle(true);
+    await getWritableHandle(true, getExcelFileName());
     toast('✓ Save file chosen');
     updateSaveStatusLabel();
   }catch(err){
@@ -789,7 +797,7 @@ document.getElementById('markPresentBtn').addEventListener('click', async ()=>{
   document.getElementById('nameInput').focus();
 
   toast('✓ ' + name + ' marked Present — saving to Excel…');
-  await saveToExcel(false);
+  await saveToExcel(false, purpose);
 });
 
 /* ---------------- View / Filter ---------------- */
@@ -853,7 +861,7 @@ function applyFilter(){
       deleteRecord(btn.dataset.fac, btn.dataset.date, btn.dataset.purpose, btn.dataset.name);
       applyFilter();
       toast('Record deleted — saving to Excel…');
-      await saveToExcel(false);
+      await saveToExcel(false, btn.dataset.purpose);
     });
   });
 }
@@ -941,26 +949,6 @@ document.getElementById('exportFacultyBtn').addEventListener('click', ()=>{
   fallbackDownload(buildWorkbook({[fac]: data[fac]}), `attendance-${fac}.xlsx`);
   toast('✓ ' + fac + ' exported');
 });
-
-/* ---------------- Faculty management ---------------- */
-document.getElementById('addFacultyBtn').addEventListener('click', ()=>{
-  const inp = document.getElementById('newFacultyInput');
-  const val = inp.value.trim();
-  if(!val){ toast('Please enter a Faculty name', true); return; }
-  if(faculties.includes(val)){ toast('Already in the list', true); return; }
-  faculties.push(val);
-  saveFaculties(faculties);
-  refreshDatalists();
-  renderFacultyChips();
-  inp.value='';
-  toast('✓ ' + val + ' added');
-});
-
-function renderFacultyChips(){
-  const wrap = document.getElementById('facultyChips');
-  wrap.innerHTML = '🏫 Current Faculty list: ' + faculties.map(f=>escapeHtml(f)).join(', ');
-}
-renderFacultyChips();
 </script>
 </body>
 </html>
